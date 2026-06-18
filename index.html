@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <title>Digital Twin Parking System</title>
+    <style>
+        body { background: #121212; color: #e0e0e0; font-family: 'Malgun Gothic', sans-serif; text-align: center; padding:6vw;}
+        .grid-container { display: grid; gap: 20px;row-gap:100px;padding: 20px; justify-content: center; justify-items:center;margin-top: 20px; width:100%;}
+        .parking-spot { 
+            width: 180px; min-height: 220px; border: 3px solid #444; border-radius: 10px;
+            background: #1e1e1e; position: relative; transition: 0.3s;
+            padding-bottom: 50px;
+        }
+        .occupied { border-color: #f44336; background: #2c1a1a; }
+        .spot-id { font-size: 24px; font-weight: bold; margin-top: 10px; color: #888; }
+        .car-plate { 
+            margin-top: 30px; font-weight: bold; color: #ffeb3b; 
+            background: #333; padding: 5px; border-radius: 5px; display: none;
+        }
+        .spot-details {
+            margin-top: 12px;
+            font-size: 0.95rem;
+            color: #ccc;
+            line-height: 1.4;
+            text-align: left;
+            padding: 6px 10px;
+            background: rgba(255,255,255,0.04);
+            border-radius: 8px;
+        }
+        .spot-detail-item {
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+        .occupied .car-plate { display: inline-block; }
+        .exit-btn {
+            position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%);
+            width: calc(100% - 24px);
+            max-width: 140px;
+            padding: 8px 12px; background: #f44336; color: white; border: none;
+            border-radius: 5px; cursor: pointer; display: none;
+        }
+        .occupied .exit-btn { display: block; }
+        #status-bar { font-size: 1.2rem; background: #333; padding: 15px; border-bottom: 2px solid #4caf50; }
+    </style>
+</head>
+<body>
+    <div id="status-bar">
+        🚗 현재 주차: <span id="current-count">0</span> / <span id="max-count">0</span>
+        (잔여: <span id="remain-count">0</span>)
+        상태: <span id="parking-status">주차가능</span>
+        <span id="parking-status-dot" style="display:inline-block; width: 14px; height: 14px; margin-left: 10px; border-radius: 50%; background: #777; border: 1px solid #555; vertical-align: middle;" title="주차 상태"></span>
+        <span id="totals" style="margin-left: 18px; font-size: 0.95rem; color: #bbb;">출차 누적: <span id="total-exited">0</span> | 요금합계: <span id="total-revenue">0</span>원</span>
+    </div>
+
+    <div id="parking-grid" class="grid-container"></div>
+
+    <script>
+        const socket = new WebSocket('ws://127.0.0.1:8765');
+        const grid = document.getElementById('parking-grid');
+        let latestData = null;
+
+        socket.onmessage = (event) => {
+            const msg = JSON.parse(event.data);
+            const data = msg.data;
+            latestData = data;
+            
+            // 상단 상태바 업데이트
+            const occupiedCount = data.spots.filter(s => s.occupied).length;
+            document.getElementById('current-count').innerText = occupiedCount;
+            document.getElementById('max-count').innerText = data.max_cars;
+            document.getElementById('remain-count').innerText = data.max_cars - occupiedCount;
+            document.getElementById('total-exited').innerText = data.total_exited_count || 0;
+            document.getElementById('total-revenue').innerText = data.total_revenue || 0;
+            document.getElementById('parking-status').innerText =
+                (data.parking_status === 'FULL') ? '만차' : '주차가능';
+
+            // 주차 가능 / 만차 색상 표시
+            updateParkingStatusIndicator(data.parking_status);
+
+            // 그리드 생성 (최초 1회 또는 변경 시)
+            if (grid.children.length !== data.spots.length) {
+                renderGrid(data.spots);
+            }
+            
+            refreshSpotDisplays(data.spots);
+        };
+
+        function formatDuration(seconds) {
+            const h = Math.floor(seconds / 3600);
+            const m = Math.floor((seconds % 3600) / 60);
+            const s = seconds % 60;
+            return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+        }
+
+        function computeLiveValues(spot) {
+            let duration = spot.duration || '00:00:00';
+            let fee = spot.fee || 0;
+            if (spot.occupied && spot.entry_timestamp) {
+                const elapsed = Math.max(0, Math.floor(Date.now() / 1000 - spot.entry_timestamp));
+                duration = formatDuration(elapsed);
+                const blocks = Math.max(1, Math.floor((elapsed + 29) / 30));
+                fee = blocks * 1000;
+            }
+            return { duration, fee };
+        }
+
+        function refreshSpotDisplays(spots) {
+            spots.forEach(spot => {
+                const el = document.getElementById(`spot-${spot.id}`);
+                if (!el) return;
+                const plateEl = el.querySelector('.car-plate');
+                const entryEl = el.querySelector('.entry-time');
+                const durationEl = el.querySelector('.duration');
+                const feeEl = el.querySelector('.fee');
+                if (spot.occupied) {
+                    const live = computeLiveValues(spot);
+                    el.classList.add('occupied');
+                    plateEl.innerText = spot.plate;
+                    entryEl.innerText = `입차: ${spot.entry_time || '--'}`;
+                    durationEl.innerText = `시간: ${live.duration}`;
+                    feeEl.innerText = `요금: ${live.fee}원`;
+                } else {
+                    el.classList.remove('occupied');
+                    plateEl.innerText = "";
+                    entryEl.innerText = "";
+                    durationEl.innerText = "";
+                    feeEl.innerText = "";
+                }
+            });
+        }
+
+        setInterval(() => {
+            if (latestData) {
+                refreshSpotDisplays(latestData.spots);
+            }
+        }, 1000);
+
+
+        function updateParkingStatusIndicator(parkingStatus) {
+            const indicator = document.getElementById('parking-status-dot');
+            if (!indicator) return;
+
+            if (parkingStatus === 'FULL') {
+                indicator.style.background = '#f44336';
+                indicator.title = '만차';
+            } else {
+                indicator.style.background = '#4caf50';
+                indicator.title = '주차가능';
+            }
+
+            indicator.dataset.status = parkingStatus;
+        }
+
+        function updateNeoStatus(status) {
+            const indicator = document.getElementById('neo-status');
+            if (!indicator) return;
+
+            const colorMap = {
+                steady_green: '#4caf50',
+                blink_green: '#a5d6a7',
+                blink_red: '#e57373',
+                blue_sequence: '#64b5f6'
+            };
+
+            indicator.style.background = colorMap[status] || '#777';
+            indicator.dataset.status = status;
+        }
+
+        function renderGrid(spots) {
+            grid.innerHTML = '';
+            // 그리드 레이아웃 설정 (예: 3개씩)
+            grid.style.gridTemplateColumns = `repeat(${Math.min(3, spots.length)}, 1fr)`;
+            
+            spots.forEach(spot => {
+                const div = document.createElement('div');
+                div.id = `spot-${spot.id}`;
+                div.className = 'parking-spot';
+                div.innerHTML = `
+                    <div class="spot-id">${spot.id}</div>
+                    <div class="car-plate"></div>
+                    <div class="spot-details">
+                        <div class="spot-detail-item entry-time"></div>
+                        <div class="spot-detail-item duration"></div>
+                        <div class="spot-detail-item fee"></div>
+                    </div>
+                    <button class="exit-btn" onclick="requestExit('${spot.id}')">출차</button>
+                `;
+                grid.appendChild(div);
+            });
+        }
+
+       function requestExit(id) {
+            // json.dumps를 JSON.stringify로 변경
+            //socket.send(json.dumps({ type: "exit_request", spot_id: id }));
+            socket.send(JSON.stringify({ type: "exit_request", spot_id: id }));
+        }
+        
+    </script>
+</body>
+</html>
